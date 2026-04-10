@@ -1,0 +1,366 @@
+openapi: 3.0.0
+info:
+  title: SGM Key Retrieval API
+  version: 1.0.0
+  description: |
+    API for retrieving sharing keys for authenticated users.
+    
+    ## Authentication
+    All requests must include a valid JWT token in the Authorization header.
+    
+    ## Rate Limiting
+    - Standard tier: 1000 requests/minute
+    - Premium tier: 5000 requests/minute
+    
+    ## Error Handling
+    - 404: Key not found (user not yet processed)
+    - 503: Service unavailable (fail-safe mode - proceed without key)
+
+servers:
+  - url: https://sgm.myntra.com/api/v1
+    description: Production
+  - url: https://sgm-staging.myntra.com/api/v1
+    description: Staging
+  - url: http://localhost:8080/api/v1
+    description: Local Development
+
+paths:
+  /keys/{uidx}:
+    get:
+      summary: Retrieve sharing key for user
+      description: |
+        Returns the sharing_key associated with the given uidx.
+        Response is cached for 24 hours.
+        
+        **Latency Target**: < 10ms (P95)
+      tags:
+        - Key Retrieval
+      parameters:
+        - name: uidx
+          in: path
+          required: true
+          description: User identifier (UUID)
+          schema:
+            type: string
+            format: uuid
+            example: "550e8400-e29b-41d4-a716-446655440000"
+        - name: X-Platform-Type
+          in: header
+          required: true
+          description: Platform requesting the key
+          schema:
+            type: string
+            enum:
+              - APP
+              - WEB
+              - M-SITE
+            example: "APP"
+        - name: X-Request-ID
+          in: header
+          required: false
+          description: Request tracing ID (generated if not provided)
+          schema:
+            type: string
+            format: uuid
+            example: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+        - name: X-Session-ID
+          in: header
+          required: false
+          description: User session identifier
+          schema:
+            type: string
+            example: "sess_abc123xyz"
+      responses:
+        '200':
+          description: Sharing key found
+          headers:
+            X-Cache-Status:
+              description: Indicates cache hit or miss
+              schema:
+                type: string
+                enum:
+                  - HIT
+                  - MISS
+                example: "HIT"
+            X-Response-Time:
+              description: Response time in milliseconds
+              schema:
+                type: integer
+                example: 2
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SharingKeyResponse'
+              examples:
+                cache-hit:
+                  summary: Response from cache
+                  value:
+                    uidx: "550e8400-e29b-41d4-a716-446655440000"
+                    sharing_key: "aK9mP2vL7xZ"
+                    platform_type: "APP"
+                    created_at: "2026-04-10T12:00:00Z"
+                    source: "cache"
+                database:
+                  summary: Response from database
+                  value:
+                    uidx: "550e8400-e29b-41d4-a716-446655440000"
+                    sharing_key: "aK9mP2vL7xZ"
+                    platform_type: "WEB"
+                    created_at: "2026-04-10T10:30:00Z"
+                    source: "database"
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                invalid-uuid:
+                  value:
+                    error: "INVALID_UUID"
+                    message: "The provided uidx is not a valid UUID"
+                    request_id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+                missing-header:
+                  value:
+                    error: "MISSING_HEADER"
+                    message: "Required header X-Platform-Type is missing"
+                    request_id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+        '401':
+          description: Unauthorized - Invalid or missing JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Sharing key not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                not-found:
+                  value:
+                    error: "KEY_NOT_FOUND"
+                    message: "No sharing key found for the given uidx. User may not be processed yet."
+                    request_id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+                    uidx: "550e8400-e29b-41d4-a716-446655440000"
+        '429':
+          description: Rate limit exceeded
+          headers:
+            X-RateLimit-Limit:
+              description: Request limit per minute
+              schema:
+                type: integer
+                example: 1000
+            X-RateLimit-Remaining:
+              description: Remaining requests in current window
+              schema:
+                type: integer
+                example: 0
+            X-RateLimit-Reset:
+              description: Seconds until rate limit resets
+              schema:
+                type: integer
+                example: 45
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable (fail-safe mode)
+          headers:
+            X-Fallback-Mode:
+              description: Indicates fail-safe mode is active
+              schema:
+                type: boolean
+                example: true
+            X-Retry-After:
+              description: Seconds before retry
+              schema:
+                type: integer
+                example: 5
+            X-Registry-Status:
+              description: Status of the registry service
+              schema:
+                type: string
+                enum:
+                  - UNAVAILABLE
+                  - DEGRADED
+                example: "UNAVAILABLE"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                fail-safe:
+                  value:
+                    error: "SERVICE_UNAVAILABLE"
+                    message: "Registry temporarily unavailable. Proceed with standard share links."
+                    request_id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+                    fallback_mode: true
+
+  /keys/batch:
+    post:
+      summary: Retrieve sharing keys for multiple users
+      description: |
+        Batch operation to retrieve sharing keys for multiple users.
+        Maximum 100 uidxs per request.
+      tags:
+        - Key Retrieval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchKeyRequest'
+            example:
+              uidxs:
+                - "550e8400-e29b-41d4-a716-446655440000"
+                - "550e8400-e29b-41d4-a716-446655440001"
+                - "550e8400-e29b-41d4-a716-446655440002"
+              include_missing: false
+      responses:
+        '200':
+          description: Batch retrieval successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchKeyResponse'
+              example:
+                found:
+                  - uidx: "550e8400-e29b-41d4-a716-446655440000"
+                    sharing_key: "aK9mP2vL7xZ"
+                    platform_type: "APP"
+                  - uidx: "550e8400-e29b-41d4-a716-446655440001"
+                    sharing_key: "bL8nQ3wM8yA"
+                    platform_type: "WEB"
+                missing:
+                  - "550e8400-e29b-41d4-a716-446655440002"
+                cache_hit_rate: 0.85
+
+components:
+  schemas:
+    SharingKeyResponse:
+      type: object
+      required:
+        - uidx
+        - sharing_key
+        - platform_type
+        - created_at
+        - source
+      properties:
+        uidx:
+          type: string
+          format: uuid
+          description: User identifier (UUID)
+          example: "550e8400-e29b-41d4-a716-446655440000"
+        sharing_key:
+          type: string
+          pattern: '^[A-Za-z0-9]{10,22}$'
+          description: Base62 encoded sharing key
+          example: "aK9mP2vL7xZ"
+        platform_type:
+          type: string
+          enum:
+            - APP
+            - WEB
+            - M-SITE
+          description: Platform where key was generated
+          example: "APP"
+        created_at:
+          type: string
+          format: date-time
+          description: Key creation timestamp
+          example: "2026-04-10T12:00:00Z"
+        source:
+          type: string
+          enum:
+            - cache
+            - database
+          description: Data source for the response
+          example: "cache"
+
+    BatchKeyRequest:
+      type: object
+      required:
+        - uidxs
+      properties:
+        uidxs:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            format: uuid
+          description: List of user identifiers
+          example:
+            - "550e8400-e29b-41d4-a716-446655440000"
+            - "550e8400-e29b-41d4-a716-446655440001"
+        include_missing:
+          type: boolean
+          default: true
+          description: Whether to include missing keys in response
+          example: false
+
+    BatchKeyResponse:
+      type: object
+      required:
+        - found
+        - missing
+      properties:
+        found:
+          type: array
+          items:
+            $ref: '#/components/schemas/SharingKeyResponse'
+          description: Successfully retrieved keys
+        missing:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: Uidxs with no sharing key found
+        cache_hit_rate:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+          description: Percentage of keys served from cache
+          example: 0.85
+
+    ErrorResponse:
+      type: object
+      required:
+        - error
+        - message
+      properties:
+        error:
+          type: string
+          description: Error code
+          example: "KEY_NOT_FOUND"
+        message:
+          type: string
+          description: Human-readable error message
+          example: "No sharing key found for the given uidx"
+        request_id:
+          type: string
+          format: uuid
+          description: Request tracing ID
+          example: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+        uidx:
+          type: string
+          format: uuid
+          description: The uidx from the request (if applicable)
+          example: "550e8400-e29b-41d4-a716-446655440000"
+        fallback_mode:
+          type: boolean
+          description: Whether fail-safe mode is active
+          example: true
+
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT token from Account Service
+
+security:
+  - BearerAuth: []

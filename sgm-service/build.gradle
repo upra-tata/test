@@ -1,0 +1,158 @@
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '3.3.5'
+    id 'io.spring.dependency-management' version '1.1.6'
+    id 'nebula.ospackage' version '9.1.1'
+    id 'jacoco'
+}
+
+group = 'com.myntra'
+version = '1.0.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+configurations {
+    compileOnly {
+        extendsFrom annotationProcessor
+    }
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        url 'https://artifactory.myntra.com/artifactory/release'
+        credentials {
+            username = findProperty('artifactory_user') ?: System.getenv('ARTIFACTORY_USER')
+            password = findProperty('artifactory_password') ?: System.getenv('ARTIFACTORY_PASSWORD')
+        }
+    }
+    maven {
+        url 'https://artifactory.myntra.com/artifactory/snapshots'
+        credentials {
+            username = findProperty('artifactory_user') ?: System.getenv('ARTIFACTORY_USER')
+            password = findProperty('artifactory_password') ?: System.getenv('ARTIFACTORY_PASSWORD')
+        }
+    }
+}
+
+dependencies {
+    // Spring Boot
+    implementation 'org.springframework.boot:spring-boot-starter-webflux'
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    implementation 'org.springframework.boot:spring-boot-starter-data-redis-reactive'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+
+    // Kafka
+    implementation 'org.springframework.kafka:spring-kafka'
+
+    // Database
+    runtimeOnly 'org.postgresql:postgresql'
+    implementation 'org.flywaydb:flyway-core'
+
+    // Resilience4j
+    implementation 'io.github.resilience4j:resilience4j-spring-boot3:2.2.0'
+    implementation 'io.github.resilience4j:resilience4j-reactor:2.2.0'
+
+    // Myntra Internal Libraries
+    implementation 'com.myntra:switch:2.11.0'
+    implementation('com.myntra:credentials-provider-util:1.2.3') {
+        exclude group: 'org.slf4j', module: '*'
+        exclude group: 'org.apache.logging.log4j', module: '*'
+    }
+    implementation('com.myntra.authnz:core:1.2.1') {
+        exclude group: 'org.slf4j', module: '*'
+        exclude group: 'org.apache.logging.log4j', module: '*'
+    }
+
+    // Metrics
+    implementation 'io.micrometer:micrometer-registry-prometheus:1.13.0'
+    implementation 'io.micrometer:micrometer-core:1.13.0'
+
+    // Utilities
+    compileOnly 'org.projectlombok:lombok'
+    annotationProcessor 'org.projectlombok:lombok'
+    annotationProcessor 'org.springframework.boot:spring-boot-configuration-processor'
+
+    // Testing
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'io.projectreactor:reactor-test'
+    testImplementation 'org.testcontainers:junit-jupiter'
+    testImplementation 'org.testcontainers:postgresql'
+    testImplementation 'org.testcontainers:kafka'
+    testImplementation 'com.github.tomakehurst:wiremock-standalone:3.0.1'
+}
+
+configurations.configureEach {
+    exclude group: 'org.slf4j', module: 'slf4j-log4j12'
+    exclude group: 'commons-logging', module: 'commons-logging'
+}
+
+dependencyManagement {
+    imports {
+        mavenBom 'org.testcontainers:testcontainers-bom:1.20.0'
+    }
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    finalizedBy jacocoTestReport
+}
+
+jacocoTestReport {
+    dependsOn test
+    reports {
+        xml.required = true
+        html.required = true
+    }
+}
+
+// RPM Packaging
+task appRpm(type: Rpm) {
+    packageName = 'myntra-sgm-service'
+    release = "${new Date().format('yyyyMMdd_HHmm')}"
+    version = project.version
+    into "/myntra/sgm-service/releases/" + version + "-" + release
+
+    from('build/libs/sgm-service.jar') {
+    }
+
+    from("profiles/docker/init/startup.sh") {
+        into('bin')
+        fileMode 0755
+    }
+
+    from("profiles/docker/init/shutdown.sh") {
+        into('bin')
+        fileMode 0755
+    }
+}
+
+task opsRpm(type: Rpm) {
+    packageName = 'myntra-sgm-ops'
+    version = project.version
+    release = "${new Date().format('yyyyMMdd_HHmm')}"
+    arch = NOARCH
+    os = LINUX
+    ext.root = "/myntra/sgm-service/releases/" + version + "-" + release
+    into root
+
+    from('profiles/docker/conf') {
+        into 'config'
+    }
+
+    from('profiles/docker/scripts') {
+        into 'scripts'
+        fileMode 0755
+    }
+}
+
+// Wrapper task
+tasks.register('wrapper', Wrapper) {
+    gradleVersion = '8.5'
+}

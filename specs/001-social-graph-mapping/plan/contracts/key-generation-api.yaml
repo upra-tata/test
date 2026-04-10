@@ -1,0 +1,473 @@
+openapi: 3.0.0
+info:
+  title: SGM Key Generation API
+  version: 1.0.0
+  description: |
+    Internal API for generating sharing keys.
+    
+    ## Authentication
+    Requires service-to-service authentication with mTLS or internal JWT.
+    
+    ## Usage
+    This API is primarily used by:
+    - Account Service (via Kafka)
+    - Admin tools for manual key generation
+    - Backfill service for batch processing
+
+servers:
+  - url: https://sgm-internal.myntra.com/api/v1
+    description: Internal API (Service mesh)
+
+paths:
+  /keys:
+    post:
+      summary: Generate sharing key for user
+      description: |
+        Generates a unique sharing key for the given uidx.
+        This operation is idempotent - duplicate calls return existing key.
+        
+        **Note**: This endpoint is typically called via Kafka consumer.
+        Direct HTTP calls are for admin/testing purposes only.
+      tags:
+        - Key Generation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KeyGenerationRequest'
+            examples:
+              new-user:
+                summary: New user registration
+                value:
+                  uidx: "550e8400-e29b-41d4-a716-446655440000"
+                  platform_type: "APP"
+                  event_id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+              retry:
+                summary: Retry (idempotent)
+                value:
+                  uidx: "550e8400-e29b-41d4-a716-446655440000"
+                  platform_type: "APP"
+                  event_id: "6ba7b810-9dad-11d1-80b4-00c04fd430c9"
+      responses:
+        '201':
+          description: Key created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KeyGenerationResponse'
+              examples:
+                created:
+                  summary: New key generated
+                  value:
+                    uidx: "550e8400-e29b-41d4-a716-446655440000"
+                    sharing_key: "aK9mP2vL7xZ"
+                    platform_type: "APP"
+                    created_at: "2026-04-10T12:00:00Z"
+                    status: "CREATED"
+                    is_new: true
+                existing:
+                  summary: Existing key returned (idempotent)
+                  value:
+                    uidx: "550e8400-e29b-41d4-a716-446655440000"
+                    sharing_key: "aK9mP2vL7xZ"
+                    platform_type: "APP"
+                    created_at: "2026-04-10T10:30:00Z"
+                    status: "EXISTING"
+                    is_new: false
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                invalid-uuid:
+                  value:
+                    error: "INVALID_UUID"
+                    message: "The provided uidx is not a valid UUID"
+                    request_id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+                invalid-platform:
+                  value:
+                    error: "INVALID_PLATFORM"
+                    message: "Invalid platform_type. Must be APP, WEB, or M-SITE"
+                    request_id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+                duplicate-event:
+                  value:
+                    error: "DUPLICATE_EVENT"
+                    message: "This event_id has already been processed"
+                    request_id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+        '409':
+          description: Conflict - Key collision detected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                collision:
+                  value:
+                    error: "KEY_COLLISION"
+                    message: "Generated key collides with existing key. Retry with offset."
+                    request_id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+                    retry_after: 100
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /keys/batch:
+    post:
+      summary: Batch generate sharing keys
+      description: |
+        Generate keys for multiple users in a single request.
+        Used by backfill service. Maximum 1000 users per request.
+      tags:
+        - Key Generation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchGenerationRequest'
+            example:
+              users:
+                - uidx: "550e8400-e29b-41d4-a716-446655440000"
+                  platform_type: "APP"
+                - uidx: "550e8400-e29b-41d4-a716-446655440001"
+                  platform_type: "WEB"
+              idempotency_key: "backfill-batch-001"
+      responses:
+        '200':
+          description: Batch generation completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchGenerationResponse'
+              example:
+                created:
+                  - uidx: "550e8400-e29b-41d4-a716-446655440000"
+                    sharing_key: "aK9mP2vL7xZ"
+                    platform_type: "APP"
+                existing:
+                  - uidx: "550e8400-e29b-41d4-a716-446655440001"
+                    sharing_key: "bL8nQ3wM8yA"
+                    platform_type: "WEB"
+                failed: []
+                stats:
+                  total: 2
+                  created: 1
+                  existing: 1
+                  failed: 0
+                  duration_ms: 150
+
+  /admin/backfill:
+    post:
+      summary: Trigger backfill job
+      description: |
+        Initiates or resumes a backfill job for existing users.
+        Requires admin privileges.
+      tags:
+        - Admin Operations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BackfillRequest'
+            examples:
+              new:
+                summary: New backfill job
+                value:
+                  job_name: "initial-backfill"
+                  batch_size: 100
+                  rate_per_minute: 1000
+              resume:
+                summary: Resume from checkpoint
+                value:
+                  job_name: "initial-backfill"
+                  resume_from_checkpoint: true
+      responses:
+        '202':
+          description: Backfill job accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackfillResponse'
+              examples:
+                accepted:
+                  value:
+                    job_id: "backfill-001"
+                    job_name: "initial-backfill"
+                    status: "IN_PROGRESS"
+                    checkpoint:
+                      last_processed_uidx: "550e8400-e29b-41d4-a716-446655440000"
+                      processed_count: 15000
+                      total_count: 10000000
+                    estimated_completion: "2026-04-17T12:00:00Z"
+
+    get:
+      summary: Get backfill status
+      description: Retrieve current status of a backfill job
+      tags:
+        - Admin Operations
+      parameters:
+        - name: job_name
+          in: query
+          required: true
+          schema:
+            type: string
+          example: "initial-backfill"
+      responses:
+        '200':
+          description: Backfill status retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackfillStatusResponse'
+
+components:
+  schemas:
+    KeyGenerationRequest:
+      type: object
+      required:
+        - uidx
+        - platform_type
+        - event_id
+      properties:
+        uidx:
+          type: string
+          format: uuid
+          description: User identifier (UUID)
+          example: "550e8400-e29b-41d4-a716-446655440000"
+        platform_type:
+          type: string
+          enum:
+            - APP
+            - WEB
+            - M-SITE
+          description: Platform where user registered
+          example: "APP"
+        event_id:
+          type: string
+          format: uuid
+          description: Unique event identifier for idempotency
+          example: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+
+    KeyGenerationResponse:
+      type: object
+      required:
+        - uidx
+        - sharing_key
+        - platform_type
+        - created_at
+        - status
+        - is_new
+      properties:
+        uidx:
+          type: string
+          format: uuid
+        sharing_key:
+          type: string
+          pattern: '^[A-Za-z0-9]{10,22}$'
+        platform_type:
+          type: string
+          enum:
+            - APP
+            - WEB
+            - M-SITE
+        created_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum:
+            - CREATED
+            - EXISTING
+        is_new:
+          type: boolean
+          description: Whether this is a newly created key
+
+    BatchGenerationRequest:
+      type: object
+      required:
+        - users
+        - idempotency_key
+      properties:
+        users:
+          type: array
+          maxItems: 1000
+          items:
+            type: object
+            required:
+              - uidx
+              - platform_type
+            properties:
+              uidx:
+                type: string
+                format: uuid
+              platform_type:
+                type: string
+                enum:
+                  - APP
+                  - WEB
+                  - M-SITE
+        idempotency_key:
+          type: string
+          description: Unique key for this batch operation
+          example: "backfill-batch-001"
+
+    BatchGenerationResponse:
+      type: object
+      properties:
+        created:
+          type: array
+          items:
+            $ref: '#/components/schemas/KeyGenerationResponse'
+        existing:
+          type: array
+          items:
+            $ref: '#/components/schemas/KeyGenerationResponse'
+        failed:
+          type: array
+          items:
+            type: object
+            properties:
+              uidx:
+                type: string
+                format: uuid
+              error:
+                type: string
+              message:
+                type: string
+        stats:
+          type: object
+          properties:
+            total:
+              type: integer
+            created:
+              type: integer
+            existing:
+              type: integer
+            failed:
+              type: integer
+            duration_ms:
+              type: integer
+
+    BackfillRequest:
+      type: object
+      required:
+        - job_name
+      properties:
+        job_name:
+          type: string
+          description: Unique name for this backfill job
+          example: "initial-backfill"
+        batch_size:
+          type: integer
+          default: 100
+          minimum: 1
+          maximum: 1000
+          description: Number of users per batch
+        rate_per_minute:
+          type: integer
+          default: 1000
+          description: Maximum processing rate
+        resume_from_checkpoint:
+          type: boolean
+          default: false
+          description: Resume from last checkpoint if exists
+
+    BackfillResponse:
+      type: object
+      properties:
+        job_id:
+          type: string
+        job_name:
+          type: string
+        status:
+          type: string
+          enum:
+            - IN_PROGRESS
+            - PAUSED
+            - COMPLETED
+            - FAILED
+        checkpoint:
+          type: object
+          properties:
+            last_processed_uidx:
+              type: string
+              format: uuid
+            processed_count:
+              type: integer
+            total_count:
+              type: integer
+        estimated_completion:
+          type: string
+          format: date-time
+
+    BackfillStatusResponse:
+      type: object
+      properties:
+        job_id:
+          type: string
+        job_name:
+          type: string
+        status:
+          type: string
+          enum:
+            - IN_PROGRESS
+            - PAUSED
+            - COMPLETED
+            - FAILED
+        progress:
+          type: object
+          properties:
+            processed_count:
+              type: integer
+            total_count:
+              type: integer
+            percentage:
+              type: number
+            rate_per_minute:
+              type: integer
+        started_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+        error_message:
+          type: string
+
+    ErrorResponse:
+      type: object
+      required:
+        - error
+        - message
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+        request_id:
+          type: string
+          format: uuid
+        retry_after:
+          type: integer
+          description: Seconds to wait before retry (if applicable)
+
+  securitySchemes:
+    ServiceAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Service-to-service JWT with 'sgm:admin' scope
+    mTLS:
+      type: mutualTLS
+      description: Mutual TLS authentication for internal services
+
+security:
+  - ServiceAuth: []
+  - mTLS: []

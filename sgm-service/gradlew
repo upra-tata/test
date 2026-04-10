@@ -1,0 +1,13 @@
+#!/bin/sh
+# Gradle wrapper script for POSIX systems
+
+APP_HOME="$(cd "${0%/*}" && pwd)"
+
+# Use Java from JAVA_HOME or PATH
+if [ -n "$JAVA_HOME" ]; then
+    JAVA_CMD="$JAVA_HOME/bin/java"
+else
+    JAVA_CMD="java"
+fi
+
+exec "$JAVA_CMD" -jar "$APP_HOME/gradle/wrapper/gradle-wrapper.jar" "$@"

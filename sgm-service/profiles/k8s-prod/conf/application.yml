@@ -1,0 +1,140 @@
+server:
+  port: 8080
+  max-http-request-header-size: 200KB
+  servlet:
+    context-path: /sgm-service
+  tomcat:
+    mbeanregistry:
+      enabled: true
+
+spring:
+  application:
+    name: sgm-service
+
+  # Primary DataSource (using Wixdbk credentials)
+  primary-datasource:
+    url: jdbc:postgresql://${DB_HOST}:5432/sgm_db?sslmode=require
+    driver-class-name: org.postgresql.Driver
+    hikari-config:
+      maximum-pool-size: 100
+      minimum-idle: 50
+      connection-timeout: 1000
+      idle-timeout: 10000
+      pool-name: HikariPool-master
+    credential-name: postgres_sgm_RW
+
+  # Redis Cache (Cluster mode)
+  redis:
+    cluster:
+      nodes: ${REDIS_CLUSTER_NODES}
+    timeout: 2000
+    lettuce:
+      pool:
+        max-active: 100
+        max-idle: 50
+        min-idle: 20
+
+  # Kafka
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP}
+    consumer:
+      group-id: sgm-service-k8s-prod
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      max-poll-records: 500
+    producer:
+      acks: all
+      retries: 3
+
+  # JPA
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+
+# Switch Configuration Platform
+switch:
+  url: ${SWITCH_URL}
+  user: ${SWITCH_USER}
+  password: ${SWITCH_PASSWORD}
+  namespace: ${SWITCH_NAMESPACE:k8s-prod}
+
+# Wixdbk Credentials
+wixdbk:
+  serviceName: sgmservice
+  wixdbkUrl: ${WIXDBK_URL}
+  wixdbkConnectTimeOut: 3500
+  wixdbkSocketTimeout: 3500
+  wixdbkConnectionRequestTimeOut: 3000
+  wixdbkRetryCount: 3
+  wixdbkSecretPinFilePath: ${WIXDBK_PIN_PATH}
+  connectionPoolSize: 50
+  connectionPoolSizePerRoute: 10
+  credentials:
+    - credentialName: postgres_sgm_RW
+      providerType: "WIXDBK"
+      confidentialityLevel: "SENSITIVE"
+
+# AuthNZ
+authnz:
+  authNZMandatory: true
+  appName: sgmservice
+  spiffeId: spiffe://myntra.com/sgmservice
+  spiffeSocketPath: unix:///run/spire/sockets/agent.sock
+  jwtTimeout: 5000
+  globalSwitchUrl: ${SWITCH_URL}
+
+# Resilience4j Circuit Breaker
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        slidingWindowSize: 500
+        slidingWindowType: COUNT_BASED
+        waitDurationInOpenState: 180s
+        failureRateThreshold: 50
+        minimumNumberOfCalls: 400
+        permittedNumberOfCallsInHalfOpenState: 50
+        slowCallRateThreshold: 50
+        slowCallDurationThreshold: 10s
+        registerHealthIndicator: true
+  ratelimiter:
+    configs:
+      default:
+        limitForPeriod: 1000
+        limitRefreshPeriod: 1m
+        timeoutDuration: 500ms
+
+# Management / Actuator
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: when_authorized
+    metrics:
+      enabled: true
+    prometheus:
+      enabled: true
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+    distribution:
+      percentiles-histogram:
+        http:
+          server:
+            requests: true
+          client:
+            requests: true
+
+# Logging
+logging:
+  level:
+    com.myntra.sgm: INFO
+    org.springframework.web: WARN
+    org.hibernate.SQL: WARN
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"

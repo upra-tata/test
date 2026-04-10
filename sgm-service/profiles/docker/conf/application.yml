@@ -1,0 +1,91 @@
+server:
+  port: 8080
+  max-http-request-header-size: 200KB
+  servlet:
+    context-path: /sgm-service
+
+spring:
+  application:
+    name: sgm-service
+
+  # Primary DataSource
+  primary-datasource:
+    url: jdbc:postgresql://${DB_HOST:postgres}:5432/sgm_db
+    driver-class-name: org.postgresql.Driver
+    hikari-config:
+      maximum-pool-size: 60
+      minimum-idle: 30
+      connection-timeout: 1000
+    credential-name: postgres_sgm_RW
+
+  # Redis Cache
+  redis:
+    host: ${REDIS_HOST:redis}
+    port: ${REDIS_PORT:6379}
+    timeout: 2000
+    lettuce:
+      pool:
+        max-active: 50
+
+  # Kafka
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:kafka:9092}
+    consumer:
+      group-id: sgm-service-docker
+      auto-offset-reset: earliest
+
+  # JPA
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+
+# Switch Configuration Platform
+switch:
+  url: ${SWITCH_URL:http://switch:8080/}
+  user: ${SWITCH_USER:sgm_user}
+  password: ${SWITCH_PASSWORD:sgm_pass}
+  namespace: ${SWITCH_NAMESPACE:docker}
+
+# Wixdbk Credentials
+wixdbk:
+  serviceName: sgmservice
+  wixdbkUrl: ${WIXDBK_URL:http://wixdbk:8080/api/}
+  wixdbkConnectTimeOut: 3500
+  wixdbkSocketTimeout: 3500
+  wixdbkSecretPinFilePath: ${WIXDBK_PIN_PATH:/myntra/sgmservice/conf/secretpinvalue.json}
+  credentials:
+    - credentialName: postgres_sgm_RW
+      providerType: "STATIC"
+      confidentialityLevel: "SENSITIVE"
+      staticUsername: "sgm_user"
+      staticPassword: "sgm_pass"
+
+# AuthNZ
+authnz:
+  authNZMandatory: ${AUTHNZ_MANDATORY:false}
+  appName: sgmservice
+  spiffeId: spiffe://myntra.com/sgmservice
+  spiffeSocketPath: unix:///run/spire/sockets/agent.sock
+  jwtTimeout: 5000
+  globalSwitchUrl: ${SWITCH_URL:http://switch:8080/}
+
+# Resilience4j
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        registerHealthIndicator: true
+
+# Management
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+
+# Logging
+logging:
+  level:
+    com.myntra.sgm: INFO
+    org.springframework.web: WARN
